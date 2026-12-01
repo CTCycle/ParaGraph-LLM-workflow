@@ -1142,42 +1142,65 @@ function Test-PathWithinRoot {
     return $fullPath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
 }
 
+function Get-LauncherErrorException([Management.Automation.ErrorRecord]$ErrorRecord) {
+    # .NET method failures surface as MethodInvocationException; report the underlying exception.
+    $exception = $ErrorRecord.Exception
+    if ($exception -is [Management.Automation.MethodInvocationException] -and $null -ne $exception.InnerException) { return $exception.InnerException }
+    return $exception
+}
+
+function Get-LauncherPathAttributes([string]$Path) {
+    # Returns the path's attributes, or $null when it does not exist. Other failures propagate.
+    try { return [IO.File]::GetAttributes($Path) }
+    catch {
+        $exception = Get-LauncherErrorException $_
+        if ($exception -is [IO.FileNotFoundException] -or $exception -is [IO.DirectoryNotFoundException]) { return $null }
+        throw $exception
+    }
+}
+
 function Get-PathReparsePoint {
-    param([string]$Path, [string]$AllowedRoot)
+    # $Cache (optional) memoizes, per allowed root, paths already proven to have no reparse point
+    # between them and the root, so a deep tree is validated once per run instead of once per entry.
+    param([string]$Path, [string]$AllowedRoot, [Collections.Generic.HashSet[string]]$Cache)
 
     $fullPath = [IO.Path]::GetFullPath($Path)
     $fullRoot = [IO.Path]::GetFullPath($AllowedRoot).TrimEnd('\')
     if ($fullRoot.Length -eq 2 -and $fullRoot[1] -eq ':') { $fullRoot += '\' }
+    $visited = $null
+    if ($null -ne $Cache) { $visited = [Collections.Generic.List[string]]::new() }
     $cursor = $fullPath
     while ($cursor) {
-        try {
-            $item = Get-Item -LiteralPath $cursor -Force -ErrorAction Stop
-            if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return $cursor }
-        } catch {
-            if ($_.CategoryInfo.Category -ne [System.Management.Automation.ErrorCategory]::ObjectNotFound) { throw }
+        if ($null -ne $Cache -and $Cache.Contains($fullRoot + '|' + $cursor)) { break }
+        $attributes = Get-LauncherPathAttributes $cursor
+        if ($null -ne $attributes) {
+            if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return $cursor }
+            if ($null -ne $visited) { [void]$visited.Add($cursor) }
         }
         if ($cursor.Equals($fullRoot, [StringComparison]::OrdinalIgnoreCase)) { break }
         $parent = [IO.Path]::GetDirectoryName($cursor)
         if (-not $parent -or $parent.Equals($cursor, [StringComparison]::OrdinalIgnoreCase)) { break }
         $cursor = $parent
     }
+    if ($null -ne $visited) { foreach ($visitedPath in $visited) { [void]$Cache.Add($fullRoot + '|' + $visitedPath) } }
     return $null
 }
 
 function Get-LauncherTreeEntries {
+    # Entries are returned in pre-order: every directory precedes its descendants.
     param([Parameter(Mandatory = $true)][IO.DirectoryInfo]$Root)
 
-    $entries = [Collections.Generic.List[object]]::new()
+    $entries = [Collections.Generic.List[IO.FileSystemInfo]]::new()
     $skipped = [Collections.Generic.List[string]]::new()
     $errors = [Collections.Generic.List[string]]::new()
-    $stack = [Collections.Generic.Stack[string]]::new()
-    $stack.Push($Root.FullName)
+    $stack = [Collections.Generic.Stack[IO.DirectoryInfo]]::new()
+    $stack.Push($Root)
     while ($stack.Count -gt 0) {
         $directory = $stack.Pop()
         try {
-            $children = @(Get-ChildItem -LiteralPath $directory -Force -ErrorAction Stop)
+            $children = $directory.GetFileSystemInfos()
         } catch {
-            [void]$errors.Add(("{0} ({1})" -f $directory, $_.Exception.Message))
+            [void]$errors.Add(("{0} ({1})" -f $directory.FullName, (Get-LauncherErrorException $_).Message))
             continue
         }
         foreach ($child in $children) {
@@ -1186,10 +1209,10 @@ function Get-LauncherTreeEntries {
                 continue
             }
             [void]$entries.Add($child)
-            if ($child.PSIsContainer) { $stack.Push($child.FullName) }
+            if ($child -is [IO.DirectoryInfo]) { $stack.Push($child) }
         }
     }
-    return [pscustomobject]@{ Entries = @($entries.ToArray()); Skipped = @($skipped.ToArray()); Errors = @($errors.ToArray()) }
+    return [pscustomobject]@{ Entries = $entries.ToArray(); Skipped = @($skipped.ToArray()); Errors = @($errors.ToArray()) }
 }
 
 function Get-LauncherPathPlan {
@@ -1221,18 +1244,15 @@ function Get-LauncherPathPlan {
         Target = $fullPath; PlannedPaths = @(); PreservedPaths = @(); RemovedPaths = @()
         SkippedPaths = @(); FailedPaths = @(); Missing = $false; WhatIf = [bool]$script:DryRun
     }
-    try {
-        $rootItem = Get-Item -LiteralPath $fullPath -Force -ErrorAction Stop
-    } catch {
-        if ($_.CategoryInfo.Category -eq [System.Management.Automation.ErrorCategory]::ObjectNotFound) {
-            $result.Missing = $true
-            return [pscustomobject]$result
-        }
-        throw
+    $rootAttributes = Get-LauncherPathAttributes $fullPath
+    if ($null -eq $rootAttributes) {
+        $result.Missing = $true
+        return [pscustomobject]$result
     }
+    $reparseCache = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($allowedRoot in $fullAllowedRoots) {
         if (Test-PathWithinRoot -Path $fullPath -Root $allowedRoot) {
-            $reparse = Get-PathReparsePoint -Path $fullPath -AllowedRoot $allowedRoot
+            $reparse = Get-PathReparsePoint -Path $fullPath -AllowedRoot $allowedRoot -Cache $reparseCache
             if ($reparse) {
                 $result.SkippedPaths = @($fullPath)
                 return [pscustomobject]$result
@@ -1241,45 +1261,49 @@ function Get-LauncherPathPlan {
         }
     }
 
-    $entries = [Collections.Generic.List[object]]::new()
-    $skipped = [Collections.Generic.List[string]]::new()
-    $failed = [Collections.Generic.List[string]]::new()
-    if ($rootItem.PSIsContainer) {
-        $tree = Get-LauncherTreeEntries -Root ([IO.DirectoryInfo]$rootItem)
-        foreach ($entry in @($tree.Entries)) { [void]$entries.Add($entry) }
-        foreach ($path in @($tree.Skipped)) { [void]$skipped.Add($path) }
-        foreach ($path in @($tree.Errors)) { [void]$failed.Add($path) }
+    $rootIsDirectory = ($rootAttributes -band [IO.FileAttributes]::Directory) -ne 0
+    $skipped = @()
+    $failed = @()
+    if ($rootIsDirectory) {
+        $tree = Get-LauncherTreeEntries -Root ([IO.DirectoryInfo]::new($fullPath))
+        $entries = $tree.Entries
+        $skipped = $tree.Skipped
+        $failed = $tree.Errors
     } else {
-        [void]$entries.Add($rootItem)
+        $entries = @([IO.FileInfo]::new($fullPath))
     }
 
+    # Entry paths come from the enumeration and are already fully qualified.
+    $preserveNameSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($name in $PreserveNames) { if ($null -ne $name) { [void]$preserveNameSet.Add($name) } }
     $preserveSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $preservedPaths = [Collections.Generic.List[string]]::new()
     foreach ($path in $PreservePaths) { [void]$preserveSet.Add([IO.Path]::GetFullPath($path)) }
-    foreach ($entry in @($entries)) {
-        if (($entry.Name -in $PreserveNames) -or $preserveSet.Contains([IO.Path]::GetFullPath($entry.FullName))) {
-            [void]$preservedPaths.Add($entry.FullName)
-            [void]$preserveSet.Add([IO.Path]::GetFullPath($entry.FullName))
-        }
-    }
     $preservedDirs = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    foreach ($preservedPath in @($preservedPaths.ToArray())) {
-        $ancestor = [IO.Path]::GetDirectoryName($preservedPath)
-        while ($ancestor -and (Test-PathWithinRoot -Path $ancestor -Root $fullPath)) {
-            [void]$preservedDirs.Add($ancestor)
-            $ancestor = [IO.Path]::GetDirectoryName($ancestor)
+    $rootPrefix = $fullPath.TrimEnd('\') + '\'
+    foreach ($entry in $entries) {
+        if ($preserveNameSet.Contains($entry.Name) -or $preserveSet.Contains($entry.FullName)) {
+            [void]$preservedPaths.Add($entry.FullName)
+            [void]$preserveSet.Add($entry.FullName)
+            $ancestor = [IO.Path]::GetDirectoryName($entry.FullName)
+            while ($ancestor -and $ancestor.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase) -and $preservedDirs.Add($ancestor)) {
+                $ancestor = [IO.Path]::GetDirectoryName($ancestor)
+            }
         }
     }
-    $candidates = @($entries | Where-Object {
-        -not $preserveSet.Contains([IO.Path]::GetFullPath($_.FullName)) -and
-        $_.Name -notin $PreserveNames -and
-        -not $preservedDirs.Contains($_.FullName)
-    } | Sort-Object @{ Expression = { $_.FullName.Length }; Descending = $true }, @{ Expression = { $_.FullName.ToUpperInvariant() }; Descending = $false })
-    if ($rootItem.PSIsContainer -and -not $KeepRoot -and $preservedPaths.Count -eq 0) { $candidates += $rootItem }
-    $result.PlannedPaths = @($candidates | ForEach-Object { $_.FullName })
+    # Reversing the pre-order traversal places every child before its parent directory.
+    $plannedPaths = [Collections.Generic.List[string]]::new()
+    for ($index = $entries.Count - 1; $index -ge 0; $index--) {
+        $entryPath = $entries[$index].FullName
+        if (-not $preserveSet.Contains($entryPath) -and -not $preserveNameSet.Contains($entries[$index].Name) -and -not $preservedDirs.Contains($entryPath)) {
+            [void]$plannedPaths.Add($entryPath)
+        }
+    }
+    if ($rootIsDirectory -and -not $KeepRoot -and $preservedPaths.Count -eq 0) { [void]$plannedPaths.Add($fullPath) }
+    $result.PlannedPaths = @($plannedPaths.ToArray())
     $result.PreservedPaths = @($preservedPaths.ToArray())
-    $result.SkippedPaths = @($skipped.ToArray())
-    $result.FailedPaths = @($failed.ToArray())
+    $result.SkippedPaths = @($skipped)
+    $result.FailedPaths = @($failed)
     return [pscustomobject]$result
 }
 
@@ -1305,28 +1329,34 @@ function Remove-LauncherPath {
     foreach ($path in @($plan.FailedPaths)) { [void]$failed.Add($path); Write-Warn "Failed to enumerate: $path" }
 
     if (-not $WhatIf -and -not $script:DryRun) {
+        $pathHasTraversal = $Path -match '(^|[\\/])\.\.([\\/]|$)'
+        # Ancestors proven free of reparse points are memoized for this removal only, so each
+        # directory is re-validated once at deletion time rather than once per planned entry.
+        $reparseCache = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         foreach ($candidatePath in @($plan.PlannedPaths)) {
             try {
-                if ($Path -match '(^|[\\/])\.\.([\\/]|$)') { throw 'Path traversal was detected during deletion.' }
-                $candidateAuthorized = $false
+                if ($pathHasTraversal) { throw 'Path traversal was detected during deletion.' }
+                $candidateRoot = $null
                 foreach ($allowedRoot in $AllowedRoots) {
-                    if (Test-PathWithinRoot -Path $candidatePath -Root $allowedRoot) { $candidateAuthorized = $true; break }
+                    if (Test-PathWithinRoot -Path $candidatePath -Root $allowedRoot) { $candidateRoot = $allowedRoot; break }
                 }
-                if (-not $candidateAuthorized) { throw 'The planned path is outside registered application roots.' }
-                $candidateIsReparsePoint = $false
-                foreach ($allowedRoot in $AllowedRoots) {
-                    if (Test-PathWithinRoot -Path $candidatePath -Root $allowedRoot) {
-                        $reparse = Get-PathReparsePoint -Path $candidatePath -AllowedRoot $allowedRoot
-                        if ($reparse) { $candidateIsReparsePoint = $true }
-                        break
-                    }
+                if ($null -eq $candidateRoot) { throw 'The planned path is outside registered application roots.' }
+                $attributes = Get-LauncherPathAttributes $candidatePath
+                if ($null -ne $attributes -and ($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { [void]$skipped.Add($candidatePath); continue }
+                if (Get-PathReparsePoint -Path ([IO.Path]::GetDirectoryName($candidatePath)) -AllowedRoot $candidateRoot -Cache $reparseCache) {
+                    [void]$skipped.Add($candidatePath); continue
                 }
-                if ($candidateIsReparsePoint) { [void]$skipped.Add($candidatePath); continue }
-                Remove-Item -LiteralPath $candidatePath -Force -Confirm:$false -ErrorAction Stop
+                if ($null -eq $attributes) { throw "Cannot find path '$candidatePath' because it does not exist." }
+                if (($attributes -band [IO.FileAttributes]::ReadOnly) -ne 0) {
+                    [IO.File]::SetAttributes($candidatePath, [IO.FileAttributes]([int]$attributes -band -bnot [int][IO.FileAttributes]::ReadOnly))
+                }
+                if (($attributes -band [IO.FileAttributes]::Directory) -ne 0) { [IO.Directory]::Delete($candidatePath, $false) }
+                else { [IO.File]::Delete($candidatePath) }
                 [void]$removed.Add($candidatePath)
             } catch {
-                [void]$failed.Add(("{0} ({1})" -f $candidatePath, $_.Exception.Message))
-                Write-Warn "Failed to remove: $candidatePath ($($_.Exception.Message))"
+                $message = (Get-LauncherErrorException $_).Message
+                [void]$failed.Add(("{0} ({1})" -f $candidatePath, $message))
+                Write-Warn "Failed to remove: $candidatePath ($message)"
             }
         }
     }
@@ -1379,22 +1409,28 @@ function Find-RecognizedCachePaths {
         $reparseRoot = Get-PathReparsePoint -Path $Root -AllowedRoot $RepoRoot
         if ($reparseRoot) { return [pscustomobject]@{ Paths = @(); Failed = @("$reparseRoot (reparse point not traversed)") } }
     } catch { return [pscustomobject]@{ Paths = @(); Failed = @("$Root ($($_.Exception.Message))") } }
-    $stack = [Collections.Generic.Stack[string]]::new()
-    $stack.Push([IO.Path]::GetFullPath($Root))
+    $directoryNameSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($name in $DirectoryNames) { if ($null -ne $name) { [void]$directoryNameSet.Add($name) } }
+    $excludedNameSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($name in $ExcludedNames) { if ($null -ne $name) { [void]$excludedNameSet.Add($name) } }
+    $stack = [Collections.Generic.Stack[IO.DirectoryInfo]]::new()
+    $stack.Push([IO.DirectoryInfo]::new([IO.Path]::GetFullPath($Root)))
     while ($stack.Count -gt 0) {
         $directory = $stack.Pop()
-        try { $children = @(Get-ChildItem -LiteralPath $directory -Force -ErrorAction Stop) }
-        catch { [void]$failed.Add(("{0} ({1})" -f $directory, $_.Exception.Message)); continue }
+        try { $children = $directory.GetFileSystemInfos() }
+        catch { [void]$failed.Add(("{0} ({1})" -f $directory.FullName, (Get-LauncherErrorException $_).Message)); continue }
         foreach ($child in $children) {
             if (($child.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
                 [void]$failed.Add(("{0} (reparse point not traversed)" -f $child.FullName)); continue
             }
-            if ($child.PSIsContainer) {
-                if ($child.Name -in $DirectoryNames) { [void]$found.Add($child.FullName); continue }
-                if ($child.Name -in $ExcludedNames) { continue }
-                $stack.Push($child.FullName)
-            } elseif ($FilePatterns | Where-Object { $child.Name -like $_ }) {
-                [void]$found.Add($child.FullName)
+            if ($child -is [IO.DirectoryInfo]) {
+                if ($directoryNameSet.Contains($child.Name)) { [void]$found.Add($child.FullName); continue }
+                if ($excludedNameSet.Contains($child.Name)) { continue }
+                $stack.Push($child)
+            } else {
+                foreach ($pattern in $FilePatterns) {
+                    if ($child.Name -like $pattern) { [void]$found.Add($child.FullName); break }
+                }
             }
         }
     }
