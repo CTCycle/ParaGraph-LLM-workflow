@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$DryRun, [switch]$Launch)
+param([switch]$DryRun, [switch]$Launch, [switch]$RebuildFrontend)
 
 $ErrorActionPreference = 'Stop'
 $script:RepoRoot = $PSScriptRoot
@@ -407,6 +407,24 @@ function Sync-Dependencies {
         [ValidateSet('Standard', 'Development')]
         [string]$InstallationType = 'Standard'
     )
+    Sync-BackendDependencies -InstallationType $InstallationType
+    Sync-FrontendDependencies
+    Install-PlaywrightBrowser
+
+    if ($PruneCache) {
+        Write-Step 'Pruning uv cache'
+        if (-not (Clear-CacheDirectory -Path $UvCacheDir)) {
+            Write-Warn "Some uv cache entries could not be removed: $UvCacheDir"
+        }
+    }
+    Write-Ok 'Dependencies are ready.'
+}
+
+function Sync-BackendDependencies {
+    param(
+        [ValidateSet('Standard', 'Development')]
+        [string]$InstallationType = 'Standard'
+    )
     if (-not (Test-Path -LiteralPath (Join-Path $ServerDir 'pyproject.toml'))) {
         throw "Missing pyproject.toml in $ServerDir"
     }
@@ -423,7 +441,33 @@ function Sync-Dependencies {
             if ($LASTEXITCODE -ne 0) { throw "uv sync failed with exit code $LASTEXITCODE" }
         }
     } finally { Pop-Location }
+}
 
+function Get-FrontendDependencyFingerprint {
+    $hasher = [Security.Cryptography.SHA256]::Create()
+    try {
+        $manifest = [Text.StringBuilder]::new()
+        [void]$manifest.AppendLine("node-version:$NodeVersion")
+        foreach ($relativePath in @('package.json', 'package-lock.json')) {
+            $fullPath = Join-Path $ClientDir $relativePath
+            $fileHash = if (Test-Path -LiteralPath $fullPath -PathType Leaf) {
+                [BitConverter]::ToString($hasher.ComputeHash([IO.File]::ReadAllBytes($fullPath))).Replace('-', '')
+            } else { '<missing>' }
+            [void]$manifest.AppendLine("file:$relativePath=$fileHash")
+        }
+        return [BitConverter]::ToString(
+            $hasher.ComputeHash([Text.Encoding]::UTF8.GetBytes($manifest.ToString()))
+        ).Replace('-', '').ToLowerInvariant()
+    }
+    finally {
+        $hasher.Dispose()
+    }
+}
+
+function Sync-FrontendDependencies {
+    $stampPath = Join-Path $ClientDir 'node_modules\.paragraph-dependency-state'
+    if (Test-Path -LiteralPath $stampPath) { Remove-Item -LiteralPath $stampPath -Force }
+    $dependencyFingerprint = Get-FrontendDependencyFingerprint
     Write-Step 'Installing frontend dependencies'
     Push-Location $ClientDir
     try {
@@ -434,16 +478,7 @@ function Sync-Dependencies {
         }
         if ($LASTEXITCODE -ne 0) { throw "npm dependency installation failed with exit code $LASTEXITCODE" }
     } finally { Pop-Location }
-
-    Install-PlaywrightBrowser
-
-    if ($PruneCache) {
-        Write-Step 'Pruning uv cache'
-        if (-not (Clear-CacheDirectory -Path $UvCacheDir)) {
-            Write-Warn "Some uv cache entries could not be removed: $UvCacheDir"
-        }
-    }
-    Write-Ok 'Dependencies are ready.'
+    Set-Content -LiteralPath $stampPath -Value $dependencyFingerprint -NoNewline -Encoding ascii
 }
 
 function Build-Frontend {
@@ -452,12 +487,14 @@ function Build-Frontend {
     if (Test-Path -LiteralPath $fingerprintPath) {
         Remove-Item -LiteralPath $fingerprintPath -Force -ErrorAction Stop
     }
+    # Fingerprint the inputs being built, so edits made during the build stay stale.
+    $fingerprint = Get-FrontendBuildFingerprint
     Push-Location $ClientDir
     try {
         & $NpmCmd run build
         if ($LASTEXITCODE -ne 0) { throw "Frontend build failed with exit code $LASTEXITCODE" }
     } finally { Pop-Location }
-    Write-FrontendBuildFingerprint
+    Write-FrontendBuildFingerprint -Fingerprint $fingerprint
     Write-Ok 'Frontend build is ready.'
 }
 
@@ -473,6 +510,10 @@ function Get-FrontendBuildInputFiles {
                 throw "Frontend build input escaped the client root: $fullPath"
             }
             $relativePath = $fullPath.Substring($clientRoot.Length).Replace('\', '/')
+            # Unit tests and their setup are not part of the production bundle.
+            if ($file.Name -match '\.test\.[^.]+$' -or $relativePath.StartsWith('src/test/', [StringComparison]::OrdinalIgnoreCase)) {
+                continue
+            }
             [void]$relativePaths.Add($relativePath)
         }
     }
@@ -499,6 +540,7 @@ function Get-FrontendBuildFingerprint {
         $manifest = [Text.StringBuilder]::new()
         [void]$manifest.AppendLine('paragraph-frontend-build-fingerprint:v1')
         [void]$manifest.AppendLine('build-command:npm run build')
+        [void]$manifest.AppendLine("node-version:$NodeVersion")
 
         $rawApiBase = if ($null -eq $ViteApiBaseUrl) { '' } else { ([string]$ViteApiBaseUrl).Trim() }
         if ([string]::IsNullOrWhiteSpace($rawApiBase)) {
@@ -562,17 +604,33 @@ function Get-FrontendBuildState {
     if ($storedFingerprint -ine $currentFingerprint) {
         return [pscustomobject]@{ Current = $false; Reason = 'input fingerprint changed' }
     }
+    # index.html alone does not prove lazy-loaded chunks and styles survived.
+    $artifactsPath = Join-Path $FrontendBuildDir '.paragraph-build-artifacts'
+    if (-not (Test-Path -LiteralPath $artifactsPath -PathType Leaf)) {
+        return [pscustomobject]@{ Current = $false; Reason = 'build output inventory missing' }
+    }
+    foreach ($artifact in @(Get-Content -LiteralPath $artifactsPath)) {
+        if (-not (Test-Path -LiteralPath (Join-Path $FrontendBuildDir $artifact) -PathType Leaf)) {
+            return [pscustomobject]@{ Current = $false; Reason = 'build output incomplete' }
+        }
+    }
     return [pscustomobject]@{ Current = $true; Reason = 'current' }
 }
 
 function Write-FrontendBuildFingerprint {
+    param([Parameter(Mandatory)][string]$Fingerprint)
+
     $indexPath = Join-Path $FrontendBuildDir 'index.html'
     if (-not (Test-Path -LiteralPath $indexPath -PathType Leaf)) {
         throw "Frontend build completed without $indexPath"
     }
+    $buildRoot = [IO.Path]::GetFullPath($FrontendBuildDir).TrimEnd('\') + '\'
+    $artifacts = @(Get-ChildItem -LiteralPath $FrontendBuildDir -File -Recurse -Force |
+        Where-Object { -not $_.Name.StartsWith('.paragraph-build-') } |
+        ForEach-Object { $_.FullName.Substring($buildRoot.Length) } | Sort-Object)
+    Set-Content -LiteralPath (Join-Path $FrontendBuildDir '.paragraph-build-artifacts') -Value $artifacts -Encoding ascii
     $fingerprintPath = Join-Path $FrontendBuildDir '.paragraph-build-fingerprint'
-    $fingerprint = Get-FrontendBuildFingerprint
-    Set-Content -LiteralPath $fingerprintPath -Value $fingerprint -NoNewline -Encoding ascii
+    Set-Content -LiteralPath $fingerprintPath -Value $Fingerprint -NoNewline -Encoding ascii
 }
 
 function Install-PlaywrightBrowser {
@@ -594,6 +652,15 @@ function Ensure-NodeRuntime {
     New-Item -ItemType Directory -Path $NodeDir -Force | Out-Null
 
     Write-Step 'Installing Node.js (portable)'
+    if (Test-Path -LiteralPath $NodeExe) {
+        $installedNodeVersion = ([string](& $NodeExe --version 2>$null)).Trim()
+        if ($installedNodeVersion -ne "v$NodeVersion") {
+            # Frontend dependency and build state record the pinned version; never build with another one.
+            Write-Info "Replacing portable Node.js $installedNodeVersion with v$NodeVersion"
+            [void](Remove-LauncherPath -Path $NodeDir -Activity 'ParaGraph: replace Node.js runtime' -Strict)
+            New-Item -ItemType Directory -Path $NodeDir -Force | Out-Null
+        }
+    }
     if (-not (Test-Path -LiteralPath $NodeExe)) {
         $nodeZipName = "node-v$NodeVersion-win-x64.zip"
         $nodeZip = Join-Path $NodeDir $nodeZipName
@@ -617,35 +684,34 @@ function Invoke-FrontendRebuild {
     Ensure-NodeRuntime
     Import-DotEnv | Out-Null
     Set-LauncherEnvironment
+    if (-not (Test-FrontendDependenciesReady)) { Sync-FrontendDependencies }
     Build-Frontend
 }
 
-function Test-DependenciesReady {
-    $frontendPackage = Join-Path $ClientDir 'package.json'
-    $frontendLock = Join-Path $ClientDir 'package-lock.json'
+function Test-FrontendDependenciesReady {
     $frontendModules = Join-Path $ClientDir 'node_modules'
-    $frontendInstallState = Join-Path $frontendModules '.package-lock.json'
-    $frontendRunner = Join-Path $frontendModules '.bin\vite.cmd'
+    foreach ($path in @(
+        $NodeExe,
+        $NpmCmd,
+        (Join-Path $ClientDir 'package.json'),
+        (Join-Path $frontendModules '.package-lock.json'),
+        (Join-Path $frontendModules '.bin\vite.cmd')
+    )) {
+        if (-not (Test-Path -LiteralPath $path)) { return $false }
+    }
+    $stampPath = Join-Path $frontendModules '.paragraph-dependency-state'
+    if (-not (Test-Path -LiteralPath $stampPath -PathType Leaf)) { return $false }
+    return (Get-Content -LiteralPath $stampPath -Raw).Trim() -eq (Get-FrontendDependencyFingerprint)
+}
+
+function Test-BackendDependenciesReady {
     $backendEntrypoint = Join-Path $ServerDir 'app.py'
 
     if (-not (Test-Path -LiteralPath $PythonExe) -or
         -not (Test-Path -LiteralPath $UvExe) -or
-        -not (Test-Path -LiteralPath $NodeExe) -or
-        -not (Test-Path -LiteralPath $NpmCmd) -or
         -not (Test-Path -LiteralPath $VenvPython) -or
-        -not (Test-Path -LiteralPath $backendEntrypoint) -or
-        -not (Test-Path -LiteralPath $frontendPackage) -or
-        -not (Test-Path -LiteralPath $frontendLock) -or
-        -not (Test-Path -LiteralPath $frontendInstallState) -or
-        -not (Test-Path -LiteralPath $frontendRunner)) {
+        -not (Test-Path -LiteralPath $backendEntrypoint)) {
         return $false
-    }
-
-    $installStateWriteTime = (Get-Item -LiteralPath $frontendInstallState).LastWriteTimeUtc
-    foreach ($manifestPath in @($frontendPackage, $frontendLock)) {
-        if ((Get-Item -LiteralPath $manifestPath).LastWriteTimeUtc -gt $installStateWriteTime) {
-            return $false
-        }
     }
 
     & $VenvPython -c 'import fastapi, uvicorn' *> $null
@@ -954,10 +1020,18 @@ function Invoke-Launch {
 
         $phaseStarted = $launchStopwatch.ElapsedMilliseconds
         try {
-            if (-not (Test-DependenciesReady)) {
-                Write-Step 'Required application environments are missing or unusable; installing dependencies.'
-                Sync-Dependencies -InstallationType 'Standard'
-            } else {
+            # Repair only the stale side: a lockfile change must not trigger uv sync, and vice versa.
+            $backendReady = Test-BackendDependenciesReady
+            $frontendReady = Test-FrontendDependenciesReady
+            if (-not $backendReady) {
+                Write-Step 'The Python environment is missing or unusable; installing backend dependencies.'
+                Sync-BackendDependencies -InstallationType 'Standard'
+            }
+            if (-not $frontendReady) {
+                Write-Step 'Frontend dependencies are missing or changed; installing them.'
+                Sync-FrontendDependencies
+            }
+            if ($backendReady -and $frontendReady) {
                 Write-Ok 'Application environments are ready; skipped dependency installation.'
             }
         } finally {
@@ -966,7 +1040,9 @@ function Invoke-Launch {
 
         $phaseStarted = $launchStopwatch.ElapsedMilliseconds
         try {
-            $frontendBuildState = Get-FrontendBuildState
+            $frontendBuildState = if ($RebuildFrontend) {
+                [pscustomobject]@{ Current = $false; Reason = 'rebuild requested' }
+            } else { Get-FrontendBuildState }
             if (-not $frontendBuildState.Current) {
                 Write-Step "Frontend build is $($frontendBuildState.Reason); rebuilding frontend."
                 Build-Frontend
@@ -1794,6 +1870,11 @@ function Wait-ForMenu {
 
 if ($MyInvocation.InvocationName -eq '.') {
     return
+}
+
+if ($RebuildFrontend -and -not $Launch) {
+    Write-Fatal 'Use -RebuildFrontend together with -Launch.'
+    exit 2
 }
 
 if ($Launch) {

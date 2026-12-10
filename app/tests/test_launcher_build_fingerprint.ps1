@@ -188,8 +188,60 @@ try {
         }
 
         [IO.File]::WriteAllText($fingerprintPath, $currentFingerprint, [Text.Encoding]::ASCII)
+        $artifactsPath = Join-Path $script:FrontendBuildDir '.paragraph-build-artifacts'
+        Remove-Item -LiteralPath $artifactsPath -Force -ErrorAction SilentlyContinue
+        $state = Get-FrontendBuildState
+        Assert-True (-not $state.Current -and $state.Reason -eq 'build output inventory missing') 'Missing output inventory was not reported as stale.'
+
+        [IO.File]::WriteAllLines($artifactsPath, @('index.html', 'assets\lazy-chunk.js'))
+        $state = Get-FrontendBuildState
+        Assert-True (-not $state.Current -and $state.Reason -eq 'build output incomplete') 'A missing lazy chunk was not reported as stale.'
+
+        [IO.File]::WriteAllLines($artifactsPath, @('index.html'))
         $state = Get-FrontendBuildState
         Assert-True ($state.Current -and $state.Reason -eq 'current') 'Matching build output and fingerprint were not classified current.'
+    }
+
+    Invoke-TestCase -Name 'unit tests and test setup do not change the build fingerprint' -Test {
+        $baseFingerprint = Get-FrontendBuildFingerprint
+        Write-FixtureFile -RelativePath 'src/main.test.ts' -Contents 'test("x", () => {});'
+        Write-FixtureFile -RelativePath 'src/test/setup.ts' -Contents 'export {};'
+        try {
+            $inputs = @(Get-FrontendBuildInputFiles)
+            Assert-True ($inputs -notcontains 'src/main.test.ts' -and $inputs -notcontains 'src/test/setup.ts') 'Test files were treated as build inputs.'
+            Assert-True ((Get-FrontendBuildFingerprint) -eq $baseFingerprint) 'Test files changed the build fingerprint.'
+        }
+        finally {
+            Remove-Item -LiteralPath (Join-Path $script:ClientDir 'src\main.test.ts'), (Join-Path $script:ClientDir 'src\test') -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    Invoke-TestCase -Name 'frontend dependency stamp tracks package files and is written only after npm ci succeeds' -Test {
+        $stampPath = Join-Path $script:ClientDir 'node_modules\.paragraph-dependency-state'
+        $argumentsPath = Join-Path $script:FixtureRoot 'npm-arguments.txt'
+        New-Item -ItemType Directory -Path (Join-Path $script:ClientDir 'node_modules') -Force | Out-Null
+
+        Write-FakeNpmCommand -Path $script:NpmCmd -RecordPath $argumentsPath -ExitCode 0
+        Sync-FrontendDependencies
+        Assert-True ((Get-Content -LiteralPath $argumentsPath -Raw).Trim() -eq 'ci') 'Launcher did not invoke npm ci.'
+        Assert-True ((Get-Content -LiteralPath $stampPath -Raw).Trim() -eq (Get-FrontendDependencyFingerprint)) 'npm ci did not record the dependency fingerprint.'
+
+        $lockPath = Join-Path $script:ClientDir 'package-lock.json'
+        $savedLock = [IO.File]::ReadAllBytes($lockPath)
+        try {
+            [IO.File]::WriteAllText($lockPath, '{ "lockfileVersion": 3, "packages": {} }', [Text.Encoding]::UTF8)
+            Assert-True ((Get-Content -LiteralPath $stampPath -Raw).Trim() -ne (Get-FrontendDependencyFingerprint)) 'A lockfile change did not invalidate the dependency stamp.'
+        }
+        finally {
+            [IO.File]::WriteAllBytes($lockPath, $savedLock)
+        }
+
+        Write-FakeNpmCommand -Path $script:NpmCmd -RecordPath $argumentsPath -ExitCode 5
+        $failureMessage = $null
+        try { Sync-FrontendDependencies }
+        catch { $failureMessage = $_.Exception.Message }
+        Assert-True ($failureMessage -match 'exit code 5') 'Failed npm ci did not surface its exit code.'
+        Assert-True (-not (Test-Path -LiteralPath $stampPath)) 'Failed npm ci left a dependency stamp.'
     }
 
     Invoke-TestCase -Name 'Build-Frontend runs npm build, writes a current fingerprint, and removes it after failure' -Test {
