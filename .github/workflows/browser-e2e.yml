@@ -13,7 +13,8 @@ concurrency:
 jobs:
   browser:
     name: Browser E2E (mocked UI and live backend contract)
-    runs-on: ubuntu-latest
+    # Playwright 1.60.0 does not support Ubuntu 26.04, the current ubuntu-latest.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       FASTAPI_HOST: 127.0.0.1
