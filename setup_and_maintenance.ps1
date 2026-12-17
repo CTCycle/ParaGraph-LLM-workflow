@@ -1052,8 +1052,8 @@ function Invoke-Launch {
         $phaseStarted = $launchStopwatch.ElapsedMilliseconds
         try {
             Write-Info "Waiting for $healthUrl"
-            if (-not (Invoke-HealthCheck -Url $healthUrl -Attempts 60 -IntervalSeconds 1)) {
-                throw "Backend did not become healthy at $healthUrl within 60 seconds."
+            if (-not (Invoke-HealthCheck -Url $healthUrl -Attempts 120 -IntervalSeconds 1)) {
+                throw "Backend did not become healthy at $healthUrl after $([math]::Round(($launchStopwatch.ElapsedMilliseconds - $phaseStarted) / 1000)) seconds."
             }
             if (-not (Invoke-HealthCheck -Url $appUrl -Attempts 5 -IntervalSeconds 1)) {
                 throw "Backend did not serve the frontend at $appUrl; rebuild the frontend (option 3)."
