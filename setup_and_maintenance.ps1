@@ -423,7 +423,8 @@ function Sync-Dependencies {
 function Sync-BackendDependencies {
     param(
         [ValidateSet('Standard', 'Development')]
-        [string]$InstallationType = 'Standard'
+        [string]$InstallationType = 'Standard',
+        [switch]$KeepExtras
     )
     if (-not (Test-Path -LiteralPath (Join-Path $ServerDir 'pyproject.toml'))) {
         throw "Missing pyproject.toml in $ServerDir"
@@ -431,6 +432,7 @@ function Sync-BackendDependencies {
     Write-Step 'Installing Python dependencies with uv'
     $uvArgs = @('sync', '--python', $PythonExe)
     if ($InstallationType -eq 'Development') { $uvArgs += '--all-extras' }
+    if ($KeepExtras) { $uvArgs += '--inexact' }
     Push-Location $ServerDir
     try {
         & $UvExe @uvArgs
@@ -717,7 +719,9 @@ function Test-BackendDependenciesReady {
     & $VenvPython -c 'import fastapi, uvicorn' *> $null
     if ($LASTEXITCODE -ne 0) { return $false }
 
-    return $true
+    # Compares installed packages with uv.lock without changing anything; extras may stay installed.
+    & $UvExe sync --project $ServerDir --python $PythonExe --locked --inexact --check --offline *> $null
+    return $LASTEXITCODE -eq 0
 }
 
 function Get-ListenerPids([int]$Port) {
@@ -983,12 +987,12 @@ function Invoke-Launch {
 
         $phaseStarted = $launchStopwatch.ElapsedMilliseconds
         try {
-            # Repair only the stale side: a lockfile change must not trigger uv sync, and vice versa.
+            # Repair only the stale side: a package-lock.json change must not trigger uv sync, and vice versa.
             $backendReady = Test-BackendDependenciesReady
             $frontendReady = Test-FrontendDependenciesReady
             if (-not $backendReady) {
-                Write-Step 'The Python environment is missing or unusable; installing backend dependencies.'
-                Sync-BackendDependencies -InstallationType 'Standard'
+                Write-Step 'The Python environment is missing, unusable or out of date; installing backend dependencies.'
+                Sync-BackendDependencies -InstallationType 'Standard' -KeepExtras
             }
             if (-not $frontendReady) {
                 Write-Step 'Frontend dependencies are missing or changed; installing them.'

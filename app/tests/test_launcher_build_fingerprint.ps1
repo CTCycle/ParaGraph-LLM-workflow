@@ -244,6 +244,21 @@ try {
         Assert-True (-not (Test-Path -LiteralPath $stampPath)) 'Failed npm ci left a dependency stamp.'
     }
 
+    Invoke-TestCase -Name 'backend dependencies are ready only while uv reports the environment matches uv.lock' -Test {
+        $originalUvExe = $script:UvExe
+        $recordPath = Join-Path $script:FixtureRoot 'uv-arguments.txt'
+        $script:UvExe = Join-Path $script:FixtureRoot 'uv.cmd'
+        try {
+            Write-FakeNpmCommand -Path $script:UvExe -RecordPath $recordPath -ExitCode 0
+            Assert-True (Test-BackendDependenciesReady) 'A matching environment must be ready.'
+            Assert-True ((Get-Content -LiteralPath $recordPath -Raw) -match '--check') 'The readiness check must not modify the environment.'
+
+            Write-FakeNpmCommand -Path $script:UvExe -RecordPath $recordPath -ExitCode 1
+            Assert-True (-not (Test-BackendDependenciesReady)) 'An environment older than uv.lock must be repaired.'
+        }
+        finally { $script:UvExe = $originalUvExe }
+    }
+
     Invoke-TestCase -Name 'Build-Frontend runs npm build, writes a current fingerprint, and removes it after failure' -Test {
         $indexPath = Join-Path $script:FrontendBuildDir 'index.html'
         $fingerprintPath = Join-Path $script:FrontendBuildDir '.paragraph-build-fingerprint'
