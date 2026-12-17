@@ -129,6 +129,18 @@ Invoke-TestCase -Name 'surviving process after successful termination command is
     Assert-True ($script:HarnessState.TerminationCalls -eq 1) 'Expected one termination attempt.'
 }
 
+Invoke-TestCase -Name 'backend launch returns the visible terminal, not the short-lived start helper' -Test {
+    $terminal = Start-BackendTerminalProcess -BackendCommand 'rem server.app:app'
+    try {
+        Start-Sleep -Milliseconds 1500
+        $terminal.Refresh()
+        Assert-True (-not $terminal.HasExited) 'The launch tracked a process that had already exited.'
+    }
+    finally {
+        Stop-Process -Id $terminal.Id -Force -ErrorAction SilentlyContinue
+    }
+}
+
 Invoke-TestCase -Name 'replacement listener is detected and never terminated' -Test {
     $script:HarnessState.ProcessChecks.Enqueue($true)
     $script:HarnessState.ProcessChecks.Enqueue($false)
