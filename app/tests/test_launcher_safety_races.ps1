@@ -129,15 +129,28 @@ Invoke-TestCase -Name 'surviving process after successful termination command is
     Assert-True ($script:HarnessState.TerminationCalls -eq 1) 'Expected one termination attempt.'
 }
 
-Invoke-TestCase -Name 'backend launch returns the visible terminal, not the short-lived start helper' -Test {
-    $terminal = Start-BackendTerminalProcess -BackendCommand 'rem server.app:app'
+Invoke-TestCase -Name 'backend launch returns a terminal that stays open' -Test {
+    for ($launch = 1; $launch -le 5; $launch++) {
+        $terminal = Start-BackendTerminalProcess -BackendCommand 'rem server.app:app'
+        try {
+            Assert-True (-not $terminal.WaitForExit(1500)) "Launch $launch returned a terminal that closed by itself."
+        }
+        finally {
+            Stop-Process -Id $terminal.Id -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+Invoke-TestCase -Name 'terminal lookup ignores other applications that serve server.app:app' -Test {
+    $ownTerminal = Start-BackendTerminalProcess -BackendCommand "rem `"$VenvPython`" server.app:app"
+    $otherTerminal = Start-Process -FilePath 'cmd.exe' -ArgumentList '/k rem "C:\Other App\python.exe" server.app:app' -PassThru
     try {
-        Start-Sleep -Milliseconds 1500
-        $terminal.Refresh()
-        Assert-True (-not $terminal.HasExited) 'The launch tracked a process that had already exited.'
+        $found = @(Get-BackendTerminalProcessIds)
+        Assert-True ($found -contains $ownTerminal.Id) 'The terminal of this installation was not found.'
+        Assert-True ($found -notcontains $otherTerminal.Id) 'A terminal of another application was selected.'
     }
     finally {
-        Stop-Process -Id $terminal.Id -Force -ErrorAction SilentlyContinue
+        Stop-Process -Id $ownTerminal.Id, $otherTerminal.Id -Force -ErrorAction SilentlyContinue
     }
 }
 

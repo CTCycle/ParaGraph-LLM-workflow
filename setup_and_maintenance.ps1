@@ -855,13 +855,15 @@ function Stop-PortListeners([int]$Port) {
 
 function Get-BackendTerminalProcessIds {
     $processIds = [Collections.Generic.HashSet[int]]::new()
+    # Other applications also serve 'server.app:app'; only this installation's terminals may be stopped.
+    $repoPattern = [Regex]::Escape([IO.Path]::GetFullPath($RepoRoot).TrimEnd('\') + '\')
     foreach ($process in @(Get-Process -Name 'cmd' -ErrorAction SilentlyContinue |
         Where-Object { $_.MainWindowTitle -eq $script:BackendTerminalTitle })) {
         [void]$processIds.Add([int]$process.Id)
     }
     try {
         foreach ($process in @(Get-CimInstance Win32_Process -Filter "Name = 'cmd.exe'" -ErrorAction Stop |
-            Where-Object { [string]$_.CommandLine -match 'server\.app:app' })) {
+            Where-Object { [string]$_.CommandLine -match 'server\.app:app' -and [string]$_.CommandLine -match $repoPattern })) {
             [void]$processIds.Add([int]$process.ProcessId)
         }
     }
@@ -954,51 +956,10 @@ function Resolve-LaunchPortConflicts {
 function Start-BackendTerminalProcess {
     param([Parameter(Mandatory = $true)][string]$BackendCommand)
 
-    $existingCmdIds = [Collections.Generic.HashSet[int]]::new()
-    foreach ($processId in @(Get-Process -Name 'cmd' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)) {
-        [void]$existingCmdIds.Add([int]$processId)
-    }
-
-    $windowTitleArgument = '"' + $script:BackendTerminalTitle + '"'
-    $launcherProcess = Start-Process -FilePath 'cmd.exe' -ArgumentList @('/d', '/c', 'start', $windowTitleArgument, 'cmd.exe', '/k', $BackendCommand) -WorkingDirectory $AppDir -PassThru
-    # The short-lived 'start' helper carries the same command line; it must not be mistaken for the terminal.
-    [void]$existingCmdIds.Add([int]$launcherProcess.Id)
-    for ($attempt = 1; $attempt -le 150; $attempt++) {
-        $candidateIds = @(Get-Process -Name 'cmd' -ErrorAction SilentlyContinue |
-            Where-Object { -not $existingCmdIds.Contains([int]$_.Id) } |
-            Select-Object -ExpandProperty Id)
-        $commandLineCandidates = @()
-        try {
-            $commandLineCandidates = @(Get-CimInstance Win32_Process -Filter "Name = 'cmd.exe'" -ErrorAction Stop |
-                Where-Object {
-                    -not $existingCmdIds.Contains([int]$_.ProcessId) -and
-                    [string]$_.CommandLine -match 'server\.app:app'
-                } |
-                Select-Object -ExpandProperty ProcessId)
-        }
-        catch { }
-
-        $terminalId = @($commandLineCandidates | Select-Object -First 1)
-        if ($terminalId.Count -eq 0) {
-            $terminalId = @(Get-Process -Name 'cmd' -ErrorAction SilentlyContinue |
-                Where-Object {
-                    -not $existingCmdIds.Contains([int]$_.Id) -and
-                    $_.MainWindowTitle -eq $script:BackendTerminalTitle
-                } |
-                Select-Object -ExpandProperty Id -First 1)
-        }
-        if ($terminalId.Count -eq 0 -and $candidateIds.Count -eq 1) {
-            $terminalId = @($candidateIds[0])
-        }
-        if ($terminalId.Count -gt 0) {
-            $terminal = Get-Process -Id ([int]$terminalId[0]) -ErrorAction SilentlyContinue
-            if ($null -ne $terminal -and -not $terminal.HasExited) { return $terminal }
-        }
-        if ($attempt -lt 150) { Start-Sleep -Milliseconds 100 }
-    }
-
-    try { [void](Stop-ProcessTree -ProcessId ([int]$launcherProcess.Id)) } catch { }
-    throw "Unable to identify the visible '$script:BackendTerminalTitle' process created for the backend launch."
+    # Open one console directly. Going through 'cmd /c start' opens a second, short-lived console,
+    # and Windows intermittently closed the backend console together with it.
+    $arguments = '/k "title ' + $script:BackendTerminalTitle + ' & ' + $BackendCommand + '"'
+    return Start-Process -FilePath 'cmd.exe' -ArgumentList $arguments -WorkingDirectory $AppDir -PassThru
 }
 
 function Invoke-Launch {
