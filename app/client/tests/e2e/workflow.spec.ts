@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 
 import { setupMockBackend } from './mockBackend'
 
@@ -236,6 +236,68 @@ test('Workflow page imports bundle and runs through deterministic mocked executi
     })
     expect(wsUrls.some((url) => url.includes('/executions/ws/runs/run-e2e'))).toBeTruthy()
 })
+
+async function importSharedWorkflow(page: Page): Promise<void> {
+    const chooserPromise = page.waitForEvent('filechooser')
+    await page.getByRole('button', { name: 'Import JSON' }).click()
+    await (await chooserPromise).setFiles({ name: 'workflow.json', mimeType: 'application/json',
+        buffer: Buffer.from(buildWorkflowBundleJson()) })
+    await expect(page.getByText(/Imported workflow "Shared Workflow"/)).toBeVisible()
+}
+
+test('Last run output is restored after a refresh without starting another run', async ({ page }) => {
+    const state = await setupMockBackend(page, 'Output to restore')
+    await page.goto('/')
+    await importSharedWorkflow(page)
+    await page.getByRole('button', { name: 'Run Workflow' }).click()
+    await expect(page.getByText('Workflow completed')).toBeVisible()
+
+    await page.reload()
+    await expect(page.getByText('Output to restore')).toBeVisible()
+    expect(state.startCalls).toBe(1)
+
+    await importSharedWorkflow(page)
+    await page.reload()
+    await expect(page.getByText('Restored workflow state')).toBeVisible()
+    await page.waitForLoadState('networkidle')
+    await expect(page.getByText('Output to restore')).toHaveCount(0)
+})
+
+for (const action of ['run', 'import'] as const) {
+    test(`Late restored output does not overwrite a newer ${action}`, async ({ page }) => {
+        await setupMockBackend(page, 'Newer output')
+        await page.goto('/')
+        await importSharedWorkflow(page)
+        await page.getByRole('button', { name: 'Run Workflow' }).click()
+        await expect(page.getByText('Workflow completed')).toBeVisible()
+
+        let releaseRestore = (): void => undefined
+        const restoreReleased = new Promise<void>((resolve) => { releaseRestore = resolve })
+        await page.route('**/api/executions/run-e2e', async (route) => {
+            await restoreReleased
+            await route.fulfill({ json: { run_id: 'run-e2e', status: 'completed', progress: 100, steps: [
+                { step_id: 'output_step', node_id: 'output_1', node_type: 'TEXT_OUTPUT', status: 'completed', output: { text: 'Older output' } },
+            ], outputs: { output_1: { text: 'Older output' } } } })
+        }, { times: 1 })
+        await page.reload()
+        await expect(page.getByText('Restored workflow state')).toBeVisible()
+
+        if (action === 'run') {
+            await page.getByRole('button', { name: 'Run Workflow' }).click()
+            await expect(page.getByText('Workflow completed')).toBeVisible()
+            await expect(page.getByText('Newer output')).toBeVisible()
+        } else {
+            await importSharedWorkflow(page)
+        }
+
+        const restoreResponse = page.waitForResponse('**/api/executions/run-e2e')
+        releaseRestore()
+        await (await restoreResponse).finished()
+        await page.waitForTimeout(300)
+        await expect(page.getByText('Older output')).toHaveCount(0)
+        await expect(page.getByText('Newer output')).toHaveCount(action === 'run' ? 1 : 0)
+    })
+}
 
 test('Workflow run action ignores rapid repeated clicks while a run is in progress', async ({ page }) => {
     const state = await setupMockBackend(page, 'Hello lock output')

@@ -2357,6 +2357,7 @@ function WorkflowEditor() {
     const executionMonitorGenerationRef = useRef(0)
     const activePlanRef = useRef<CompiledExecutionPlan | null>(null)
     const runWorkflowLockRef = useRef(false)
+    const pendingOutputRestoreRef = useRef<string | null>(null)
     const chatSubmitRef = useRef<(nodeId: string, message: string) => Promise<void>>(async () => undefined)
     const chatResetRef = useRef<(nodeId: string) => Promise<void>>(async () => undefined)
     const saveNodeBrowseSelectionsRef = useRef<Record<string, SaveNodeBrowserSelection>>({})
@@ -2755,8 +2756,13 @@ function WorkflowEditor() {
         setResumeRunSnapshot(persisted.active_run)
         setLastRunId(persisted.last_run_id)
         if (!persisted.active_run && persisted.last_run_id) {
-            void getExecution(persisted.last_run_id)
-                .then(applyRunState)
+            const restoredRunId = persisted.last_run_id
+            pendingOutputRestoreRef.current = restoredRunId
+            void getExecution(restoredRunId)
+                .then((run) => {
+                    // A run or import started meanwhile owns the outputs now.
+                    if (pendingOutputRestoreRef.current === restoredRunId) applyRunState(run)
+                })
                 .catch(() => undefined)
         }
         if (persisted.active_run) {
@@ -3557,6 +3563,8 @@ function WorkflowEditor() {
                 ]
             })
         saveNodeBrowseSelectionsRef.current = {}
+        pendingOutputRestoreRef.current = null
+        setLastRunId(null)
         setNodes(restoredNodes)
         setEdges(restoredEdges)
         setNodeContextMenu(null)
@@ -3893,6 +3901,7 @@ function WorkflowEditor() {
         setExecutionErrorModal(null)
         setCompileDiagnostics([])
         setResumeRunSnapshot(null)
+        pendingOutputRestoreRef.current = null
         runWorkflowLockRef.current = true
         setIsRunning(true)
         if (chatNodeId) {
