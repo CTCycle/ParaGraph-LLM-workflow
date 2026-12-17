@@ -82,8 +82,7 @@ See [startup](assets/docs/runtime/startup.md) for launcher options and manual fr
 ## Limitations
 
 - Windows is the only supported platform for the launcher; no installers, executables, or container images are provided.
-- Provider execution depends on your own services. Local Ollama was verified once; OpenAI, other cloud providers, and external databases or vector services have not been validated end to end.
-- Runtime output is not kept in the editor after a page refresh; run records remain in SQLite.
+- Provider execution depends on your own services. Local Ollama was verified only with a small chat workflow; OpenAI, other cloud providers, and external databases or vector services have not been validated end to end.
 
 See the [project status ledger](assets/docs/project_status_ledger.md) for validation status and known issues.
 

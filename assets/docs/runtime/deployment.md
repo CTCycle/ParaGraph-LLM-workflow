@@ -1,11 +1,10 @@
 # Deployment
-Last updated: 2026-11-05
+Last updated: 2026-12-17
 
 ## Supported Operation Model
-- ParaGraph is run locally as separate FastAPI and Vite processes.
 - start_on_windows.bat is the supported Windows application entry point; it invokes setup_and_maintenance.ps1 -Launch. The PowerShell script provides the maintenance menu.
 - The launcher runs a single backend process that serves the UI and API; there is no separate production frontend server.
-- Manual development startup remains available when backend and frontend process control is needed.
+- For development, the FastAPI backend and the Vite dev server can be started manually as separate processes.
 
 ## Limitations And Constraints
 - No installer, standalone executable, or container image is produced by this repository.

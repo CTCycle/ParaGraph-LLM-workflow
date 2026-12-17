@@ -1,5 +1,5 @@
 # Workflow Editor
-Last updated: 2026-08-26
+Last updated: 2026-12-17
 
 ## Editor Basics
 - Drag nodes from the left node tree to the canvas.
@@ -19,8 +19,9 @@ The first blank canvas may offer an optional editor walkthrough. It can be skipp
 - `Run Workflow` performs compilation automatically before execution; there is no separate compile action in the toolbar.
 - Common compile issues include missing inputs, incompatible controllers, missing nodes, and type mismatches.
 - Fix compile diagnostics before relying on runtime execution results.
-- Diagnostics are retained in the editor after compilation and are classified as blocking errors or non-blocking warnings. Warnings may describe disconnected nodes, missing terminal outputs, disconnected side effects, or conditional branch connections.
+- Diagnostics are retained in the editor after compilation in a panel that can be collapsed to free canvas space. They are classified as blocking errors or non-blocking warnings. Warnings may describe disconnected nodes, missing terminal outputs, disconnected side effects, or conditional branch connections.
 - A running workflow can be cancelled from the toolbar. After a reload, the editor can continue monitoring a persisted active run; paused review steps can be resumed when their resume token is available.
+- After a refresh, the editor shows the outputs of the last run again, read from the run history. Importing a workflow or loading a template clears them.
 
 ## Chat Node
 - Add a `Chat` node and connect one `Chat History Memory` or `Chat History

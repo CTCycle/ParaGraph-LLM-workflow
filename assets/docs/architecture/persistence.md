@@ -1,12 +1,13 @@
 # Persistence
-Last updated: 2026-11-05
+Last updated: 2026-12-17
 
 ## File-Based Persistence
 - The active workflow graph is browser-owned. The editor persists its state in
   browser `localStorage` and supports explicit JSON import/export; it is not
   written to the backend resource root. Normal edits use a short debounce, and
   pending graph state is flushed on browser page exit so an immediate reload
-  does not lose a newly loaded or edited graph.
+  does not lose a newly loaded or edited graph. It also keeps the last run ID and
+  reads that run's outputs back from the run history after a refresh.
 - Workflow templates are read-only JSON manifests loaded from the configured
   resource root (`data/workflow_templates` by default).
 - Node definitions live as JSON assets under the configured resource root (`data/nodes` by default).

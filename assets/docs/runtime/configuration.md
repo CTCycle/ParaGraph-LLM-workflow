@@ -1,5 +1,5 @@
 # Configuration
-Last updated: 2026-11-05
+Last updated: 2026-12-17
 
 ## Shared Configuration Sources
 - Shared environment keys are loaded from `settings/.env`.
@@ -24,7 +24,7 @@ Last updated: 2026-11-05
 - Set `PARAGRAPH_RESOURCES_DIR` to an absolute path or a path relative to the repository root to relocate resource data, including the embedded SQLite database.
 
 ## Runtime Settings
-- Launcher option `2` creates or refreshes dependencies and the frontend build. Option `3` explicitly rebuilds the frontend. Application launch repairs missing dependencies independently, then serves the existing build when its content fingerprint is current.
+- Launcher option `2` creates or refreshes dependencies and the frontend build. Option `3` explicitly rebuilds the frontend. Application launch repairs missing or outdated dependencies independently, then serves the existing build when its content fingerprint is current.
 - The Providers section in `/config` automatically saves provider-specific endpoint, credential, and model metadata edits to the active database after a 400 ms debounce. These are user provider settings; the frontend API path and server listener endpoints are supplied through `.env`. Blur and page exit flush pending edits; subsequent provider operations read the saved values without an application restart. Successful saves are acknowledged inline, and failed saves remain visible while the edited values stay on screen.
 - Named configuration profiles are optional snapshots. Saving a profile does not gate ordinary settings persistence; loading one replaces the active provider configuration, including its stored credentials, in the current database.
 - The Database section in `/config` keeps edits as a draft. **Test Connection** validates a draft without changing the active database. **Apply** is the only settings confirmation: the backend validates and prepares the target schema before activating it, then atomically writes `<RESOURCES_ROOT>/database_config.json`. A failed switch leaves the previous database active.
@@ -49,12 +49,12 @@ Last updated: 2026-11-05
 - The Windows launcher starts uvicorn, waits for `/docs` and the application root, then opens the backend URL.
 
 ## Frontend Build Freshness
-- Option `1` records a SHA-256 fingerprint at `runtimes/cache/frontend-dist/.paragraph-build-fingerprint` after a successful `npm run build`.
-- The fingerprint includes every file under `app/client/src` and `app/client/public`, `index.html`, `package.json`, `package-lock.json`, `tsconfig.json`, `tsconfig.node.json`, `vite.config.ts`, and the effective `VITE_API_BASE_URL` exposed to the frontend bundle.
+- The launcher records a SHA-256 fingerprint at `runtimes/cache/frontend-dist/.paragraph-build-fingerprint` after a successful `npm run build`.
+- The fingerprint includes every file under `app/client/src` (except unit tests and test setup) and `app/client/public`, `index.html`, `package.json`, `package-lock.json`, `tsconfig.json`, `tsconfig.node.json`, `vite.config.ts`, the pinned Node version, and the effective `VITE_API_BASE_URL` exposed to the frontend bundle. A separate inventory, `.paragraph-build-artifacts`, lists the built files so that a missing output file is detected.
 - A missing output, missing or malformed fingerprint, changed content, or changed `VITE_API_BASE_URL` triggers a rebuild. A source timestamp change without a content change does not.
-- Frontend dependency manifests newer than `app/client/node_modules/.package-lock.json` trigger dependency repair independently of the build fingerprint.
+- Dependency repair is independent of the build fingerprint: a SHA-256 stamp tracks the frontend package files and Node version, and `uv sync --check` compares the Python environment with `uv.lock`.
 - `FASTAPI_HOST`, `FASTAPI_PORT`, `UI_HOST`, `UI_PORT`, `RELOAD`, and CORS settings are runtime-only values. Changing them does not invalidate a current compiled bundle; the launcher applies listener settings when starting uvicorn (`UI_HOST`/`UI_PORT` apply only to the Vite dev server), and the backend applies CORS settings at startup. `VITE_API_BASE_URL` is build-time input and is included in the frontend fingerprint.
-- A failed or interrupted build does not receive a new fingerprint. Option `1` therefore rebuilds on the next attempt.
+- A failed or interrupted build does not receive a new fingerprint. The next launch therefore rebuilds.
 
 ## Shared Runtime Data
 - Shared runtime data lives under `PARAGRAPH_RESOURCES_DIR` when configured, or under `data` by default. This includes `database_config.json`, the selected SQLite database, logs, artifacts, node assets, workflow templates, and model assets. The active workflow graph remains in browser storage and JSON exports.

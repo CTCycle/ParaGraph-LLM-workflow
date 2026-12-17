@@ -1,9 +1,15 @@
 # Startup
-Last updated: 2026-11-05
+Last updated: 2026-12-17
 
 ## Local Launcher
 
 Use start_on_windows.bat from CMD or PowerShell to start ParaGraph. The wrapper invokes PowerShell 7 with setup_and_maintenance.ps1 -Launch, including first-run portable runtime, dependency, database, and frontend setup.
+
+To force a frontend rebuild before launch, pass `-RebuildFrontend`. The switch is only valid with a launch; `setup_and_maintenance.ps1 -RebuildFrontend` without `-Launch` exits with code 2.
+
+```powershell
+.\start_on_windows.bat -RebuildFrontend
+```
 
 Run setup_and_maintenance.ps1 directly to open the maintenance menu:
 
@@ -23,7 +29,7 @@ The interactive menu provides these options:
 
 - `1` Kill all application processes, including the backend, any frontend dev server on the configured UI port, and the backend console. This is a hard process-tree kill; prefer Ctrl+C in the backend console for a graceful stop.
 - `2` Install or update portable runtimes, Python dependencies, frontend dependencies, the Playwright Chromium browser, and the frontend build.
-- `3` Rebuild the frontend unconditionally, using the existing frontend dependencies.
+- `3` Rebuild the frontend unconditionally, first repairing missing or changed frontend dependencies.
 - `4` Initialize or upgrade the application database with Alembic.
 - `5` Run the project test suite.
 - `6` Check for a different `origin/main` revision without downloading or applying changes.
@@ -75,10 +81,10 @@ npm run dev
 - First-run startup can be slow because of dependency synchronization, migration execution, and runtime hydration.
 - Launch mode reports each startup phase and total launch duration in aligned `[TIME]` lines measured in milliseconds; timings also print for phases that fail or are cancelled.
 - If `settings/.env` is missing, the launcher and backend environment loader create it from `settings/.env.example` before loading settings. An existing local `.env` is never overwritten.
-- Launch mode opens a visible dedicated backend terminal only after its port guard succeeds. Option 1 stops the backend, any dev server, and the titled backend console as an explicit user-selected cleanup operation. If Launch mode later fails, it cleans only the backend process created by that launch attempt. Ctrl+C in the backend console runs uvicorn's graceful shutdown (job manager and database engines are released) and frees the port; the console stays open so the logs remain readable.
-- Launcher option 2 creates or refreshes dependencies, runs database initialization, and rebuilds the frontend. Option 3 always rebuilds only the frontend using the existing frontend dependencies. Launch mode serves the existing build output when its content fingerprint is current; it rebuilds only when the output, fingerprint, or a build input is missing or stale.
-- The Launch mode build fingerprint covers `src/**`, `public/**`, `index.html`, the package manifests, both TypeScript configs, `vite.config.ts`, the `npm run build` contract, and the effective `VITE_API_BASE_URL`. Runtime-only host, port, reload, database, and provider settings do not invalidate a current compiled bundle.
-- If `package.json` or `package-lock.json` is newer than `node_modules/.package-lock.json`, Launch mode repairs frontend dependencies before evaluating/rebuilding the bundle. Dependency repair and build freshness are separate decisions.
+- Launch mode opens a visible dedicated backend terminal only after its port guard succeeds. Option 1 stops the listeners on the configured ports and this installation's backend console as an explicit user-selected cleanup operation; terminals of other applications are left alone. If Launch mode later fails, it cleans only the backend process created by that launch attempt. Ctrl+C in the backend console runs uvicorn's graceful shutdown (job manager and database engines are released) and frees the port; the console stays open so the logs remain readable.
+- Launcher option 2 creates or refreshes dependencies, runs database initialization, and rebuilds the frontend. Option 3 always rebuilds only the frontend. Launch mode serves the existing build output when its content fingerprint is current; it rebuilds only when the output, fingerprint, or a build input is missing or stale, or when `-RebuildFrontend` is passed.
+- The Launch mode build fingerprint covers `src/**`, `public/**`, `index.html`, the package manifests, both TypeScript configs, `vite.config.ts`, the pinned Node version, the `npm run build` contract, and the effective `VITE_API_BASE_URL`. A separate inventory of the built files triggers a rebuild when one is missing. Unit test files and test setup under `src` are excluded. Runtime-only host, port, reload, database, and provider settings do not invalidate a current compiled bundle.
+- Launch mode repairs dependencies before evaluating the bundle, and only on the side that is out of date. Frontend dependencies are current while the SHA-256 stamp `node_modules/.paragraph-dependency-state` matches `package.json`, `package-lock.json`, and the Node version. Backend dependencies are current while `uv sync --check` finds that the virtual environment matches `uv.lock`; development extras already installed are kept.
 - Set `PARAGRAPH_RESOURCES_DIR` in `settings/.env` to relocate shared resource data and the embedded SQLite database; leave it blank to use `data`.
 - Application initialization and startup check `alembic_version` and automatically apply pending migrations before validations or repository use. PostgreSQL is only selected explicitly by user-facing workflow database nodes.
 - A database without an Alembic revision, or with a partial or incompatible
