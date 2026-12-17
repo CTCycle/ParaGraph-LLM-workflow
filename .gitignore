@@ -3,6 +3,7 @@ data/artifacts/**
 data/models/**
 data/tokenizers/**
 data/logs/**
+data/database_config.json
 !data/logs/.gitkeep
 app/client/node_modules/
 app/client/logs/
