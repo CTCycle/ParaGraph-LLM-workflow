@@ -70,7 +70,7 @@ class ClientHostingMiddleware:
         path = scope["path"]
         if scope["method"] not in ("GET", "HEAD") or path in BACKEND_DOCUMENT_PATHS:
             return False
-        if path.startswith("/assets/"):
+        if path == "/" or path.startswith("/assets/"):
             return True
         relative = path.lstrip("/")
         if relative:

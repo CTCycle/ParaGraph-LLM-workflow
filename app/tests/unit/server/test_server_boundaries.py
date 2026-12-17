@@ -250,6 +250,8 @@ def test_browser_navigation_gets_spa_while_fetch_reaches_api(
 
     assert "spa" in client.get("/nodes", headers=HTML).text
     assert "spa" in client.get("/missing/route", headers=HTML).text
+    # Health probes do not send a text/html Accept header.
+    assert "spa" in client.get("/").text
     assert client.get("/nodes").json() == {"source": "api"}
     assert "docs" in client.get("/docs", headers=HTML).text.lower()
 
