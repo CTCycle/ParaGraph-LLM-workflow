@@ -1,6 +1,8 @@
 # Changelog
 
-## [Unreleased]
+## [1.1.1] - 2026-12-17
+
+Security update for backend packages. If you use Hugging Face models in embedding nodes, update from 1.1.0 or earlier.
 
 ### Security
 
