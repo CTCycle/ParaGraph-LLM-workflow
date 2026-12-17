@@ -1,8 +1,43 @@
 # Changelog
 
-## [Unreleased]
+## [1.1.0] - 2026-12-17
 
-- Synced the backend `uv.lock` project version with `pyproject.toml` so the locked CI install succeeds.
+Adds output restore after a refresh, makes the Windows launcher more reliable, and updates dependencies with known vulnerabilities.
+
+### Upgrading
+
+Git checkouts launched with 1.0.1 contain local changes to two tracked files that block `git pull`. Stop the app, then run this before pulling:
+
+```powershell
+git restore app/server/uv.lock settings/configurations.json
+```
+
+The first launch then updates dependencies and rebuilds the frontend. Saved workflows, settings, and run history are kept.
+
+### Added
+
+- The workflow editor shows the last run's output again after a page refresh. Importing a workflow or loading a template clears it.
+- Compilation diagnostics appear in a panel that can be collapsed.
+- `start_on_windows.bat -RebuildFrontend` forces a frontend rebuild before launch.
+
+### Changed
+
+- The launcher compares file contents instead of timestamps, so it rebuilds the frontend only when its sources, dependencies, or built files require it.
+- Cleanup in `setup_and_maintenance.ps1` is faster.
+
+### Fixed
+
+- The launcher no longer fails now and then because the backend window closed during startup, and a slow window no longer counts as a failed start.
+- Stopping or cleaning up one installation no longer stops backends that belong to other applications or other copies of ParaGraph.
+- Launching after an update installs changed backend packages; previously the old ones stayed in place.
+- Launching no longer modifies tracked files in a Git checkout.
+- The backend serves the interface to clients that do not send a `text/html` Accept header.
+- The locked backend install works again: `uv.lock` had an outdated project version.
+
+### Security
+
+- Updated frontend packages, including Vite and React Router; `npm audit` reports no known vulnerabilities.
+- Updated backend packages that handle uploads, web requests, and TLS, including Starlette, python-multipart, pypdf, Pillow, urllib3, and cryptography. Advisories remain in other, mostly indirect, backend packages; see the [project status ledger](assets/docs/project_status_ledger.md).
 
 ## [1.0.1] - 2026-11-10
 
