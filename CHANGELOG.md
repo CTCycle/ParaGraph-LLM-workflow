@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Security
+
+- Updated backend packages with known vulnerabilities, including Transformers, PyTorch, Authlib, filelock, and Soup Sieve. The Transformers update closes a flaw that let a malicious Hugging Face model run code when an embedding node loaded it.
+- orjson and ChromaDB still have advisories without a fixed release. The orjson ones affect only workflows that use a remote Chroma, Pinecone, or Milvus store, so connect those only to servers you trust; see ISSUE-006 in the [project status ledger](assets/docs/project_status_ledger.md).
+
 ## [1.1.0] - 2026-12-17
 
 Adds output restore after a refresh, makes the Windows launcher more reliable, and updates dependencies with known vulnerabilities.
