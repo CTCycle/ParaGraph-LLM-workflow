@@ -963,7 +963,7 @@ function Start-BackendTerminalProcess {
     $launcherProcess = Start-Process -FilePath 'cmd.exe' -ArgumentList @('/d', '/c', 'start', $windowTitleArgument, 'cmd.exe', '/k', $BackendCommand) -WorkingDirectory $AppDir -PassThru
     # The short-lived 'start' helper carries the same command line; it must not be mistaken for the terminal.
     [void]$existingCmdIds.Add([int]$launcherProcess.Id)
-    for ($attempt = 1; $attempt -le 20; $attempt++) {
+    for ($attempt = 1; $attempt -le 150; $attempt++) {
         $candidateIds = @(Get-Process -Name 'cmd' -ErrorAction SilentlyContinue |
             Where-Object { -not $existingCmdIds.Contains([int]$_.Id) } |
             Select-Object -ExpandProperty Id)
@@ -994,7 +994,7 @@ function Start-BackendTerminalProcess {
             $terminal = Get-Process -Id ([int]$terminalId[0]) -ErrorAction SilentlyContinue
             if ($null -ne $terminal -and -not $terminal.HasExited) { return $terminal }
         }
-        if ($attempt -lt 20) { Start-Sleep -Milliseconds 100 }
+        if ($attempt -lt 150) { Start-Sleep -Milliseconds 100 }
     }
 
     try { [void](Stop-ProcessTree -ProcessId ([int]$launcherProcess.Id)) } catch { }
