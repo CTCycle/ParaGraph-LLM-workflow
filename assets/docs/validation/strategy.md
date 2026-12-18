@@ -13,9 +13,11 @@ A result applies only to its recorded revision, environment, service, scenario, 
 | 0 | Clean CI, Windows bootstrap, launcher lifecycle, and evidence integrity | PG-T0-01–PG-T0-04 | A reproducible baseline exists with no unresolved Tier 0 failure. |
 | 1 | Routes, API contract, configuration and secrets, browser graph persistence, and SQLite application persistence | PG-T1-01–PG-T1-05 | Foundation flows have current evidence. |
 | 2 | Node catalog and templates, graph editing, compiler, deterministic execution, lifecycle controls, restart, and event replay | PG-T2-01–PG-T2-08 | Core workflows have browser and durable-state evidence. |
-| 3 | Local node families, documents, structured data, retrieval, uploads, databases, vectors, HTTP, and tools | PG-T3-01–PG-T3-11 | Each claimed local capability has representative runtime evidence. |
+| 3 | Local node families, documents, structured data, retrieval, uploads, databases, vectors, HTTP, and tools | PG-T3-01–PG-T3-12 | Each claimed local capability has representative runtime evidence. |
 | 4 | Provider model management and execution, external providers, and Chat history | PG-T4-01–PG-T4-05 | Provider success and controlled failure are reported per provider. |
 | 5 | Malformed input, transport and security limits, destructive launcher actions, accessibility, guidance, and performance | PG-T5-01–PG-T5-05 | Resilience and safety claims have direct evidence. |
+
+Service-backed Tier 3 tests skip unless their endpoints are set: `PARAGRAPH_QA_QDRANT_URL`, `PARAGRAPH_QA_WEAVIATE_URL`, `PARAGRAPH_QA_MILVUS_URL`, `PARAGRAPH_QA_CHROMA_URL` (for example `http://127.0.0.1:6333`), and `PARAGRAPH_QA_POSTGRES_URL` / `PARAGRAPH_QA_MYSQL_URL` (`postgresql://user:password@host:port/database`, `mysql://...`). Point them only at disposable services: the tests create and drop collections and the `qa_crud_nodes` table.
 
 Recommended order: Tier 0, Tier 1, Tier 2, deterministic local Tier 3, external/provider paths, then Tier 5. An unavailable service remains blocked; a mock or a different provider cannot substitute for it.
 

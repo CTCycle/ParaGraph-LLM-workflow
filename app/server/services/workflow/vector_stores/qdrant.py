@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from uuid import NAMESPACE_URL, uuid5
+
 import qdrant_client.models as qdrant_models
 from qdrant_client import QdrantClient
 
@@ -159,9 +161,10 @@ class QdrantVectorStoreAdapter(VectorStoreAdapter):
             entry = _sanitize_metadata_entry(point)
             payloads.append(
                 qm.PointStruct(
-                    id=str(entry["id"]),
+                    id=_qdrant_point_id(str(entry["id"])),
                     vector=[float(item) for item in _point_attr(point, "vector")],
                     payload={
+                        "point_id": str(entry["id"]),
                         "chunk_id": entry["chunk_id"],
                         "document_id": entry["document_id"],
                         "text": entry["text"],
@@ -282,13 +285,13 @@ class QdrantVectorStoreAdapter(VectorStoreAdapter):
         except Exception:
             query_params = None
 
-        response = client.search(
+        response = client.query_points(
             collection_name=collection,
-            query_vector=[float(item) for item in query_vector],
+            query=[float(item) for item in query_vector],
             query_filter=qdrant_filter,
             limit=max(1, int(top_k)),
             search_params=query_params,
-        )
+        ).points
 
         metric = str(_store_attr(store, "metric") or "cosine")
         results: list[RetrievalHit] = []
@@ -320,7 +323,7 @@ class QdrantVectorStoreAdapter(VectorStoreAdapter):
                 continue
             results.append(
                 RetrievalHit(
-                    id=str(getattr(point, "id", "")),
+                    id=str(payload.get("point_id") or getattr(point, "id", "")),
                     chunk_id=str(payload.get("chunk_id", "")),
                     document_id=str(payload.get("document_id", "")),
                     text=str(payload.get("text", "")),
@@ -332,3 +335,10 @@ class QdrantVectorStoreAdapter(VectorStoreAdapter):
             )
         client.close()
         return results
+
+
+###############################################################################
+def _qdrant_point_id(point_id: str) -> str:
+    # Qdrant accepts only unsigned integers or UUIDs as point IDs; the original
+    # ID is kept in the payload and returned from searches.
+    return str(uuid5(NAMESPACE_URL, f"paragraph:{point_id}"))

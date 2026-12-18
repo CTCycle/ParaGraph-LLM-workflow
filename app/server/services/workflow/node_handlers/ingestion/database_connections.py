@@ -93,7 +93,7 @@ def _sql_database_executor(
         "credential_ref": credential_ref,
         "credential_profile": parsed.credential_profile,
         "credential_provider": parsed.db_engine,
-        "credential_session_name": parsed.credential_session_name or None,
+        "credential_session_name": parsed.credential_session_name,
         "file_path": "",
         "options": _build_sql_connection_options(
             db_ssl=parsed.db_ssl, db_ssl_ca=parsed.db_ssl_ca

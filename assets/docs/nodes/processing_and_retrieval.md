@@ -149,13 +149,15 @@ Representative newer manifests include:
 - Recursive chunking applies `chunk_overlap` after separator recursion as well
   as during fixed-size fallback, using the configured words, tokens, or
   characters unit.
+- Connect remote Chroma, Pinecone, and Milvus stores only to servers you trust. Their clients use orjson, which has known advisories without a fixed release (ISSUE-006 in the [status ledger](../project_status_ledger.md)).
 - Remote credentials are resolved from a saved configuration profile at execution time. Handles contain only a bounded runtime secret handle and the profile reference, never the resolved API key.
 
 ## Vector Backend Validation Matrix
 - FAISS: local insert/upsert, duplicate conflict, compatibility rejection, search/filter, update, document deletion, inspection, reload, collection deletion, and last-good-state behavior executed.
 - LanceDB: local write, inspection, update/delete primitives, reload, and collection deletion executed with native versioned storage.
 - Chroma: local write, native metric configuration, inspection, document deletion, reload, and collection deletion executed.
-- Qdrant, Pinecone, Weaviate, and Milvus: dialect-aware implementation and supplemental contract coverage only in the baseline environment; no external service runtime claim is made.
+- Qdrant, Weaviate, Milvus, and a Chroma server: write and similarity search executed against self-hosted servers (PG-T3-12). Qdrant and Weaviate store each point under a UUID derived from its ID and return the original ID; Weaviate's self-hosted gRPC port is 50051 on the endpoint host; Milvus collections use string IDs and strong consistency.
+- Pinecone: dialect-aware implementation and contract coverage only; no service runtime claim is made.
 
 ### Capability Matrix
 

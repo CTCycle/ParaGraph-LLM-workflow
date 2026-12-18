@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import os
 import sqlite3
 import time
 from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import urlsplit
 
+import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, text
 
 
 ###############################################################################
@@ -24,16 +29,13 @@ def _poll_run_until_terminal(
 
 
 ###############################################################################
-def _database_workflow_definition(database_path: Path) -> dict[str, object]:
+def _database_workflow_definition(
+    connection_node: dict[str, object],
+) -> dict[str, object]:
     return {
         "schema_version": 2,
         "nodes": [
-            {
-                "node_id": "n00_db",
-                "node_type": "SQL_FILE_DATABASE",
-                "node_version": 1,
-                "parameters": {"db_path": str(database_path), "db_connect_timeout": 30},
-            },
+            {"node_id": "n00_db", "node_version": 1, **connection_node},
             {
                 "node_id": "n01_setup",
                 "node_type": "CUSTOM_SQL_QUERY",
@@ -148,7 +150,12 @@ def test_database_crud_nodes_execute_together_through_compiled_workflow(
 ) -> None:
     database_path = tmp_path / "workflow-crud.sqlite"
     sqlite3.connect(database_path).close()
-    definition = _database_workflow_definition(database_path)
+    definition = _database_workflow_definition(
+        {
+            "node_type": "SQL_FILE_DATABASE",
+            "parameters": {"db_path": str(database_path), "db_connect_timeout": 30},
+        }
+    )
 
     try:
         compile_response = client.post(
@@ -202,3 +209,93 @@ def test_database_crud_nodes_execute_together_through_compiled_workflow(
             with sqlite3.connect(database_path) as connection:
                 connection.execute("drop table if exists qa_crud_nodes")
                 connection.commit()
+
+
+###############################################################################
+SERVER_DATABASE_URLS = {
+    "postgres": ("PARAGRAPH_QA_POSTGRES_URL", "postgresql+psycopg"),
+    "mysql": ("PARAGRAPH_QA_MYSQL_URL", "mysql+pymysql"),
+}
+
+
+###############################################################################
+@pytest.mark.parametrize("engine", sorted(SERVER_DATABASE_URLS))
+def test_server_database_crud_nodes_execute_through_compiled_workflow(
+    engine: str, client: TestClient, monkeypatch
+) -> None:
+    env_name, driver = SERVER_DATABASE_URLS[engine]
+    database_url = os.environ.get(env_name, "").strip()
+    if not database_url:
+        pytest.skip(f"{env_name} is not set")
+    parsed = urlsplit(database_url)
+    from server.services.workflow.node_handlers.ingestion import (
+        database_connections,
+    )
+
+    # Profile storage has its own coverage; here the saved profile's secret is
+    # the password from the QA URL.
+    monkeypatch.setattr(
+        database_connections.configuration_service,
+        "resolve_provider_configuration",
+        lambda **_: SimpleNamespace(api_key=parsed.password or ""),
+    )
+    database_name = parsed.path.lstrip("/")
+    cleanup_engine = create_engine(
+        f"{driver}://{parsed.username}:{parsed.password}@{parsed.hostname}:{parsed.port}/{database_name}"
+    )
+
+    def drop_table() -> None:
+        with cleanup_engine.begin() as connection:
+            connection.execute(text("drop table if exists qa_crud_nodes"))
+
+    drop_table()
+    definition = _database_workflow_definition(
+        {
+            "node_type": "SQL_DATABASE",
+            "parameters": {
+                "db_engine": engine,
+                "db_host": parsed.hostname,
+                "db_port": parsed.port,
+                "db_name": database_name,
+                "db_user": parsed.username,
+                "credential_profile": "qa-server-database",
+            },
+        }
+    )
+    try:
+        compile_response = client.post(
+            "/executions/compile", json={"definition": definition}
+        )
+        assert compile_response.status_code == 200, compile_response.text
+        compiled = compile_response.json()
+        assert compiled["valid"] is True, compiled
+
+        start_response = client.post(
+            "/executions",
+            json={
+                "workflow_id": f"wf-crud-{engine}",
+                "execution_session_id": f"session-crud-{engine}",
+                "plan": compiled["plan"],
+            },
+        )
+        assert start_response.status_code == 202, start_response.text
+
+        final_run = _poll_run_until_terminal(
+            client, start_response.json()["run_id"], timeout_s=30.0
+        )
+        assert final_run["status"] == "completed", final_run
+
+        assert _step_ports(final_run, "n02_create")["dataset"]["affected_rows"] == 1
+        assert _step_ports(final_run, "n03_read_created")["dataset"]["rows"] == [
+            {"id": 1, "label": "alpha", "status": "new", "amount": 10}
+        ]
+        custom_rows = _step_ports(final_run, "n05_custom_query")["dataset"]["rows"]
+        assert len(custom_rows) == 1
+        assert custom_rows[0]["status"] == "updated"
+        assert custom_rows[0]["row_count"] == 1
+        assert float(custom_rows[0]["total_amount"]) == 25
+        assert custom_rows[0]["condition_result"] == "pass"
+        assert _step_ports(final_run, "n07_read_deleted")["dataset"]["rows"] == []
+    finally:
+        drop_table()
+        cleanup_engine.dispose()

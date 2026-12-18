@@ -372,9 +372,10 @@ def execute_create(
         identifiers = (
             list(result.inserted_primary_key) if result.inserted_primary_key else []
         )
+        # PostgreSQL reports rowcount -1 when the insert uses RETURNING for the key.
         return _result(
             "create",
-            affected_rows=int(result.rowcount or 0),
+            affected_rows=1,
             generated_identifiers=identifiers,
         )
     except SQLAlchemyError as exc:

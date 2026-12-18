@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from urllib.parse import urlsplit
+from uuid import NAMESPACE_URL, uuid5
+
 import weaviate
 
 from server.contracts.node_catalog import VectorStoreCapabilities
@@ -58,8 +61,18 @@ class WeaviateVectorStoreAdapter(VectorStoreAdapter):
                 cluster_url=endpoint_url,
                 auth_credentials=weaviate.Auth.api_key(api_key),
             )
+        parsed = urlsplit(
+            endpoint_url if "://" in endpoint_url else f"https://{endpoint_url}"
+        )
+        secure = parsed.scheme == "https"
+        host = parsed.hostname or ""
         return weaviate.connect_to_custom(
-            http_host=endpoint_url, http_port=443, http_secure=True
+            http_host=host,
+            http_port=parsed.port or (443 if secure else 80),
+            http_secure=secure,
+            grpc_host=host,
+            grpc_port=_WEAVIATE_GRPC_PORT,
+            grpc_secure=secure,
         )
 
     # -------------------------------------------------------------------------
@@ -145,9 +158,10 @@ class WeaviateVectorStoreAdapter(VectorStoreAdapter):
             for point in points:
                 entry = _sanitize_metadata_entry(point)
                 coll.data.insert(
-                    uuid=str(entry["id"]),
+                    uuid=_weaviate_object_id(str(entry["id"])),
                     vector=[float(item) for item in _point_attr(point, "vector")],
                     properties={
+                        "point_id": str(entry["id"]),
                         "chunk_id": entry["chunk_id"],
                         "document_id": entry["document_id"],
                         "text": entry["text"],
@@ -263,7 +277,7 @@ class WeaviateVectorStoreAdapter(VectorStoreAdapter):
                 continue
             hits.append(
                 RetrievalHit(
-                    id=str(getattr(item, "uuid", "")),
+                    id=str(properties.get("point_id") or getattr(item, "uuid", "")),
                     chunk_id=str(properties.get("chunk_id", "")),
                     document_id=str(properties.get("document_id", "")),
                     text=str(properties.get("text", "")),
@@ -274,3 +288,13 @@ class WeaviateVectorStoreAdapter(VectorStoreAdapter):
                 )
             )
         return hits
+
+
+# Self-hosted Weaviate serves gRPC on its default port beside the HTTP endpoint.
+_WEAVIATE_GRPC_PORT = 50051
+
+
+###############################################################################
+def _weaviate_object_id(point_id: str) -> str:
+    # Weaviate object IDs must be UUIDs; the original ID is kept as a property.
+    return str(uuid5(NAMESPACE_URL, f"paragraph:{point_id}"))

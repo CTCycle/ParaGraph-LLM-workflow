@@ -82,7 +82,8 @@ See [startup](assets/docs/runtime/startup.md) for launcher options and manual fr
 ## Limitations
 
 - Windows is the only supported platform for the launcher; no installers, executables, or container images are provided.
-- Provider execution depends on your own services. Local Ollama was verified only with a small chat workflow; OpenAI, other cloud providers, and external databases or vector services have not been validated end to end.
+- Provider execution depends on your own services. Local Ollama was verified only with a small chat workflow; self-hosted Qdrant, Weaviate, Milvus, Chroma, PostgreSQL, and MySQL were verified with small workflows. OpenAI, other cloud providers, Pinecone, and cloud-hosted databases or vector services have not been validated end to end.
+- Connect remote Chroma, Pinecone, and Milvus stores only to servers you trust: their clients use a JSON library with known advisories and no fixed release yet.
 
 See the [project status ledger](assets/docs/project_status_ledger.md) for validation status and known issues.
 

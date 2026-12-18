@@ -290,3 +290,33 @@ def test_bulk_create_rolls_back_entire_batch_on_constraint_failure(
         order_by="",
     )
     assert result["rows"] == []
+
+
+###############################################################################
+def test_server_database_connection_without_session_name_is_valid(monkeypatch) -> None:
+    from server.contracts.node_handler_ingestion import DatabaseConnectionParameters
+    from server.services.workflow.node_handlers.ingestion import database_connections
+
+    monkeypatch.setattr(
+        database_connections.configuration_service,
+        "resolve_provider_configuration",
+        lambda **_: ProviderConfiguration(provider="postgres", api_key="secret"),
+    )
+    monkeypatch.setattr(
+        database_connections, "_validate_and_build_database_connection", dict
+    )
+
+    payload = database_connections._sql_database_executor(
+        {
+            "db_engine": "postgres",
+            "db_name": "app",
+            "db_user": "app",
+            "credential_profile": "local-db",
+        },
+        {},
+    )
+
+    assert (
+        DatabaseConnectionParameters.model_validate(payload).credential_session_name
+        == ""
+    )

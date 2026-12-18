@@ -34,6 +34,7 @@ from server.services.workflow.vector_stores.base import (
     reset_vector_secret_registry,
 )
 from server.services.workflow.vector_stores import base as vector_store_base
+from server.services.workflow.vector_stores import weaviate as weaviate_module
 
 # RAG nodes
 
@@ -1023,3 +1024,105 @@ def test_runtime_vector_secret_handles_are_redacted_and_disposable() -> None:
     assert _resolve_runtime_secret(safe) == "sk-sensitive-value"
     reset_vector_secret_registry()
     assert _resolve_runtime_secret(safe) == ""
+
+
+###############################################################################
+def _remote_point(point_id: str, vector: list[float]) -> dict[str, object]:
+    return {
+        "id": point_id,
+        "chunk_id": f"chunk-{point_id}",
+        "document_id": "doc-1",
+        "text": point_id,
+        "source_uri": "fixture://remote",
+        "vector": vector,
+        "embedding_provider": "fixture",
+        "embedding_model": "fixture-v1",
+        "metadata": {},
+    }
+
+
+###############################################################################
+def test_qdrant_round_trip_keeps_string_point_ids(tmp_path: Path) -> None:
+    adapter = QdrantVectorStoreAdapter()
+    handle = adapter.write_points(
+        index_name="docs",
+        storage_directory=str(tmp_path),
+        metric="cosine",
+        write_mode="overwrite",
+        points=[
+            _remote_point("chunk-near", [1.0, 0.0]),
+            _remote_point("chunk-far", [0.0, 1.0]),
+        ],
+    )
+
+    hits = adapter.search(
+        store=handle,
+        query_vector=[1.0, 0.0],
+        top_k=2,
+        score_threshold=0.0,
+        filter_spec=None,
+        include_metadata=False,
+    )
+
+    assert [hit.id for hit in hits] == ["chunk-near", "chunk-far"]
+
+
+###############################################################################
+def test_weaviate_connects_to_self_hosted_endpoint_with_grpc(monkeypatch) -> None:
+    calls: dict[str, object] = {}
+    monkeypatch.setattr(
+        weaviate_module.weaviate,
+        "connect_to_custom",
+        lambda **kwargs: calls.update(kwargs),
+    )
+
+    WeaviateVectorStoreAdapter()._connect(
+        endpoint_url="http://127.0.0.1:8080", api_key=""
+    )
+
+    assert calls == {
+        "http_host": "127.0.0.1",
+        "http_port": 8080,
+        "http_secure": False,
+        "grpc_host": "127.0.0.1",
+        "grpc_port": 50051,
+        "grpc_secure": False,
+    }
+
+
+###############################################################################
+def test_milvus_collection_uses_string_ids_and_strong_consistency(monkeypatch) -> None:
+    calls: dict[str, object] = {}
+
+    ###############################################################################
+    class FakeMilvusClient:
+        # -------------------------------------------------------------------------
+        def list_collections(self) -> list[str]:
+            return []
+
+        # -------------------------------------------------------------------------
+        def create_collection(self, **kwargs: object) -> None:
+            calls["create"] = kwargs
+
+        # -------------------------------------------------------------------------
+        def insert(self, **kwargs: object) -> None:
+            calls["insert"] = kwargs
+
+        # -------------------------------------------------------------------------
+        def close(self) -> None:
+            pass
+
+    adapter = MilvusVectorStoreAdapter()
+    monkeypatch.setattr(adapter, "_build_client", lambda **_: FakeMilvusClient())
+
+    adapter.write_points(
+        index_name="docs",
+        metric="cosine",
+        write_mode="overwrite",
+        endpoint_url="http://127.0.0.1:19530",
+        points=[_remote_point("chunk-a", [1.0, 0.0])],
+    )
+
+    assert calls["create"]["id_type"] == "string"
+    assert calls["create"]["consistency_level"] == "Strong"
+    assert calls["insert"]["data"][0]["id"] == "chunk-a"

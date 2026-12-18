@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -220,3 +222,165 @@ def test_local_vector_store_lifecycle_runs_through_compiled_workflow(
     after_delete = _step_ports(run, "inspect_after_delete")["result"]
     assert after_delete["count"] == 0
     assert after_delete["exists"] is (provider == "chroma")
+
+
+###############################################################################
+REMOTE_VECTOR_ENDPOINTS = {
+    "qdrant": "PARAGRAPH_QA_QDRANT_URL",
+    "weaviate": "PARAGRAPH_QA_WEAVIATE_URL",
+    "milvus": "PARAGRAPH_QA_MILVUS_URL",
+    "chroma": "PARAGRAPH_QA_CHROMA_URL",
+}
+
+
+###############################################################################
+@pytest.mark.parametrize("provider", sorted(REMOTE_VECTOR_ENDPOINTS))
+def test_remote_vector_store_write_and_search_run_through_compiled_workflow(
+    provider: str,
+    client: TestClient,
+    tmp_path: Path,
+    wait_for_job,
+    monkeypatch,
+) -> None:
+    endpoint_url = os.environ.get(REMOTE_VECTOR_ENDPOINTS[provider], "").strip()
+    if not endpoint_url:
+        pytest.skip(f"{REMOTE_VECTOR_ENDPOINTS[provider]} is not set")
+    from server.services.workflow.node_handlers.core import (
+        embeddings as embeddings_module,
+    )
+
+    monkeypatch.setattr(
+        embeddings_module,
+        "_embed_text_for_text_embedding_node",
+        lambda **_: [1.0, 0.0],
+    )
+    run_suffix = uuid4().hex[:8]
+    points = [
+        {
+            **_vector_point(f"{provider}-near", "remote-document", [1.0, 0.0]),
+            "embedding_provider": "openai",
+            "embedding_model": "text-embedding-3-small",
+        },
+        {
+            **_vector_point(f"{provider}-far", "remote-document", [0.0, 1.0]),
+            "embedding_provider": "openai",
+            "embedding_model": "text-embedding-3-small",
+        },
+    ]
+    definition = {
+        "schema_version": 2,
+        "nodes": [
+            {
+                "node_id": "point_batch",
+                "node_type": "STRUCTURED_INPUT",
+                "node_version": 1,
+                "parameters": {"value": points},
+            },
+            {
+                "node_id": "store_1",
+                "node_type": "VECTOR_STORE",
+                "node_version": 2,
+                "parameters": {
+                    "provider": provider,
+                    "index_name": f"pgqa_remote_{run_suffix}",
+                    "collection_name": f"pgqa_remote_{run_suffix}",
+                    "distance_metric": "cosine",
+                    "write_mode": "overwrite",
+                    "id_conflict_policy": "upsert",
+                    "endpoint_url": endpoint_url,
+                    "storage_path": str(tmp_path / provider),
+                },
+            },
+            {
+                "node_id": "query",
+                "node_type": "PROMPT",
+                "node_version": 1,
+                "parameters": {"prompt_text": "near"},
+            },
+            {
+                "node_id": "embedding",
+                "node_type": "TEXT_EMBEDDING",
+                "node_version": 1,
+                "parameters": {
+                    "provider": "openai",
+                    "model_name": "text-embedding-3-small",
+                },
+            },
+            {
+                "node_id": "similarity",
+                "node_type": "SIMILARITY_SEARCH",
+                "node_version": 1,
+                "parameters": {
+                    "search_mode": "vector",
+                    "search_engine": "native",
+                    "similarity_strategy": "cosine",
+                    "top_k": 2,
+                    "include_metadata": True,
+                },
+            },
+        ],
+        "connections": [
+            {
+                "from_node": "point_batch",
+                "from_output": "result",
+                "to_node": "store_1",
+                "to_input": "vectors",
+            },
+            {
+                "from_node": "query",
+                "from_output": "text",
+                "to_node": "embedding",
+                "to_input": "text",
+            },
+            {
+                "from_node": "query",
+                "from_output": "text",
+                "to_node": "similarity",
+                "to_input": "query",
+            },
+            {
+                "from_node": "embedding",
+                "from_controller": "embedding",
+                "to_node": "similarity",
+                "to_controller": "embedding",
+                "connection_type": "controller",
+            },
+            {
+                "from_node": "store_1",
+                "from_controller": "store",
+                "to_node": "similarity",
+                "to_controller": "store",
+                "connection_type": "controller",
+            },
+        ],
+        "metadata": {},
+    }
+    compile_response = client.post(
+        "/executions/compile", json={"definition": definition}
+    )
+    assert compile_response.status_code == 200, compile_response.text
+    compiled = compile_response.json()
+    assert compiled["valid"] is True, compiled
+
+    start_response = client.post(
+        "/executions",
+        json={
+            "workflow_id": f"pg-t3-remote-{provider}",
+            "execution_session_id": f"pg-t3-remote-{provider}-{run_suffix}",
+            "plan": compiled["plan"],
+        },
+    )
+    assert start_response.status_code == 202, start_response.text
+    run_id = start_response.json()["run_id"]
+
+    status = wait_for_job(str(run_id), 60.0)
+    run = client.get(f"/executions/{run_id}").json()
+    assert status["status"] == "completed", run
+    assert run["status"] == "completed", run
+
+    stored = _step_ports(run, "store_1")["summary"]
+    assert stored["upserted_count"] == 2
+    hits = _step_ports(run, "similarity")["results"]["hits"]
+    assert [hit["id"] for hit in hits] == [f"{provider}-near", f"{provider}-far"]
+    assert hits[0]["text"] == f"{provider}-near"
+    assert hits[0]["score_semantics"] == "normalized_similarity"

@@ -180,8 +180,10 @@ class MilvusVectorStoreAdapter(VectorStoreAdapter):
             client.create_collection(
                 collection_name=collection,
                 dimension=dimension,
+                id_type="string",
+                max_length=512,
                 metric_type=metric_map[normalized_metric],
-                consistency_level="Bounded",
+                consistency_level="Strong",
             )
 
         rows = []
